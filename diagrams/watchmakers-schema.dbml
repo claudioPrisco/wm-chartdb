@@ -1,0 +1,723 @@
+// ============================================================
+// Watchmakers — E.R. Schema v2
+// Database: PostgreSQL 16 (single shared database, all microservices)
+// PK: integer auto-increment | Prices: integer (cents) | Strings: text
+// ============================================================
+
+// ------------------------------
+// ENUM TYPES (13 — lifecycle states and structural values only)
+// ------------------------------
+
+// -- Users & Auth --
+
+Enum user_role {
+  dealer [note: 'B2B, invite-only + admin validation + Stripe subscription']
+  reseller [note: 'B2C, free registration, physical store']
+  customer [note: 'End consumer']
+  agent [note: 'Watchmakers sales agent']
+  admin [note: 'Back office']
+}
+
+Enum user_status {
+  pending
+  active
+  suspended
+  deleted
+}
+
+Enum auth_provider {
+  local
+  google
+}
+
+Enum invitation_status {
+  pending
+  accepted
+  expired
+  revoked
+}
+
+// -- Watches --
+
+Enum watch_status {
+  draft
+  in_stock
+  published
+  in_negotiation
+  sold
+  withdrawn
+}
+
+Enum watch_visibility {
+  b2b
+  b2c
+}
+
+// -- Negotiations --
+
+Enum negotiation_status {
+  open
+  in_negotiation
+  agreement_reached
+  sold
+  cancelled
+  expired
+}
+
+Enum message_type {
+  text
+  image
+  link
+  system
+}
+
+// -- Subscriptions & Payments --
+
+Enum subscription_status {
+  pending
+  active
+  expiring
+  past_due
+  suspended
+  cancelled
+}
+
+Enum subscription_interval {
+  monthly
+  annual
+}
+
+Enum adv_status {
+  pending
+  active
+  expired
+  cancelled
+}
+
+// -- Notifications --
+
+Enum notification_channel {
+  in_app
+  email
+}
+
+// -- Agent --
+
+Enum commission_type {
+  first_activation
+  renewal
+}
+
+Enum commission_status {
+  pending
+  paid
+  cancelled
+}
+
+// ------------------------------
+// LOOKUP TABLES (catalog values, admin-managed)
+// ------------------------------
+
+Table watch_conditions {
+  id integer [pk, increment]
+  value text [unique, not null, note: 'Code key: new_with_tags, excellent, good, fair, needs_service']
+  label text [not null, note: 'Display label']
+  display_order integer [not null, default: 0]
+  is_active boolean [not null, default: true]
+
+  Note: 'Seed: new_with_tags, excellent, good, fair, needs_service'
+}
+
+Table watch_movements {
+  id integer [pk, increment]
+  value text [unique, not null, note: 'Code key: automatic, manual, quartz']
+  label text [not null]
+  display_order integer [not null, default: 0]
+  is_active boolean [not null, default: true]
+
+  Note: 'Seed: automatic, manual, quartz. Extensible: mecha_quartz, spring_drive, solar'
+}
+
+Table watch_genders {
+  id integer [pk, increment]
+  value text [unique, not null, note: 'Code key: men, women, unisex']
+  label text [not null]
+  display_order integer [not null, default: 0]
+  is_active boolean [not null, default: true]
+
+  Note: 'Seed: men, women, unisex'
+}
+
+Table watch_box_document_options {
+  id integer [pk, increment]
+  value text [unique, not null, note: 'Code key: complete, box_only, documents_only, none']
+  label text [not null]
+  display_order integer [not null, default: 0]
+  is_active boolean [not null, default: true]
+
+  Note: 'Seed: complete, box_only, documents_only, none'
+}
+
+Table notification_categories {
+  id integer [pk, increment]
+  value text [unique, not null, note: 'Code key: negotiations, messages, monitoring, subscriptions, reviews, system, promotions']
+  label text [not null]
+  display_order integer [not null, default: 0]
+  is_active boolean [not null, default: true]
+
+  Note: 'Seed: negotiations, messages, monitoring, subscriptions, reviews, system, promotions'
+}
+
+Table agent_contact_statuses {
+  id integer [pk, increment]
+  value text [unique, not null, note: 'Code key: prospect, contacted, in_negotiation, registered, subscribed, lost']
+  label text [not null]
+  display_order integer [not null, default: 0]
+  is_active boolean [not null, default: true]
+
+  Note: 'Seed: prospect, contacted, in_negotiation, registered, subscribed, lost'
+}
+
+Table agent_opportunity_statuses {
+  id integer [pk, increment]
+  value text [unique, not null, note: 'Code key: open, in_progress, won, lost']
+  label text [not null]
+  display_order integer [not null, default: 0]
+  is_active boolean [not null, default: true]
+
+  Note: 'Seed: open, in_progress, won, lost'
+}
+
+Table adv_packages {
+  id integer [pk, increment]
+  value text [unique, not null, note: 'Code key: base, premium, elite']
+  label text [not null]
+  price_cents integer [not null, note: 'Price in euro cents']
+  duration_days integer [not null, note: '7, 14, 30']
+  stripe_price_id text
+  display_order integer [not null, default: 0]
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'Seed: base (7d), premium (14d), elite (30d)'
+}
+
+// ------------------------------
+// MAIN TABLES
+// ------------------------------
+
+// ========== AUTH (wm-auth) ==========
+
+Table users {
+  id integer [pk, increment]
+  email text [not null]
+  password_hash text [note: 'Nullable for SSO-only users']
+  auth_provider auth_provider [not null, default: 'local']
+  auth_provider_id text [note: 'External provider user ID (Google sub, etc.)']
+  role user_role [not null]
+  status user_status [not null, default: 'pending']
+  invited_by integer [ref: > users.id, note: 'Agent or admin who invited this user']
+  email_verified boolean [not null, default: false]
+  email_verification_code text
+  email_verification_expires_at timestamptz
+  password_reset_code text
+  password_reset_expires_at timestamptz
+  is_first_login boolean [not null, default: true]
+  profile_completion_pct integer [not null, default: 0, note: '0-100']
+  last_login_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [note: 'Soft delete']
+
+  indexes {
+    email [unique, name: 'users_email_uq']
+    status [name: 'idx_users_status']
+  }
+}
+
+Table invitations {
+  id integer [pk, increment]
+  email text [not null]
+  role user_role [not null, note: 'Always dealer']
+  invited_by integer [not null, ref: > users.id]
+  status invitation_status [not null, default: 'pending']
+  token text [unique, not null]
+  expires_at timestamptz [not null]
+  accepted_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+// ========== USER PROFILES (wm-user-service) ==========
+
+Table user_profiles {
+  id integer [pk, increment]
+  user_id integer [unique, not null, ref: - users.id]
+  first_name text [not null]
+  last_name text [not null]
+  company_name text [note: 'Dealers and resellers']
+  vat_number text [note: 'VAT number, dealers']
+  phone text
+  address text
+  city text
+  province text
+  zip_code text
+  country text [not null, default: 'IT', note: 'ISO 3166-1 alpha-2']
+  website text [note: 'Reseller website']
+  bio text
+  avatar_url text
+  store_name text [note: 'Reseller physical store name']
+  store_address text
+  store_city text
+  store_province text
+  store_zip_code text
+  is_verified boolean [not null, default: false, note: 'Admin verification for dealers']
+  verified_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+// ========== CATALOG (Hasura direct) ==========
+
+Table brands {
+  id integer [pk, increment]
+  name text [unique, not null]
+  slug text [unique, not null]
+  logo_url text
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+Table collections {
+  id integer [pk, increment]
+  brand_id integer [not null, ref: > brands.id]
+  name text [not null]
+  slug text [not null]
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (brand_id, slug) [unique, name: 'collections_brand_slug_uq']
+  }
+}
+
+Table complications {
+  id integer [pk, increment]
+  name text [unique, not null]
+  slug text [unique, not null]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'Watch complications catalog. Seed: chronograph, tourbillon, moon_phase, perpetual_calendar, gmt, power_reserve, date, minute_repeater'
+}
+
+Table watches {
+  id integer [pk, increment]
+  seller_id integer [not null, ref: > users.id]
+  brand_id integer [not null, ref: > brands.id]
+  collection_id integer [ref: > collections.id]
+  reference text [not null]
+  year smallint
+  condition_id integer [not null, ref: > watch_conditions.id]
+  movement_id integer [not null, ref: > watch_movements.id]
+  caliber text
+  case_size_mm smallint
+  case_material text
+  dial_color text
+  glass_type text
+  closure_type text
+  bracelet_strap text
+  gender_id integer [not null, ref: > watch_genders.id]
+  box_documents_id integer [not null, ref: > watch_box_document_options.id]
+  description text
+  price_cents integer [not null, note: 'Price in euro cents']
+  purchase_cost_cents integer [note: 'Private, visible only to seller']
+  estimated_value_cents integer [note: 'Private, visible only to seller']
+  status watch_status [not null, default: 'draft']
+  visibility watch_visibility [not null, note: 'Auto from seller role: dealer=b2b, reseller=b2c']
+  is_promoted boolean [not null, default: false]
+  published_at timestamptz
+  sold_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [note: 'Soft delete']
+
+  indexes {
+    (status, visibility) [name: 'idx_watches_status_visibility']
+    brand_id [name: 'idx_watches_brand_id']
+    seller_id [name: 'idx_watches_seller_id']
+    price_cents [name: 'idx_watches_price']
+    reference [name: 'idx_watches_reference']
+    published_at [name: 'idx_watches_published_at']
+  }
+}
+
+Table watch_complications {
+  watch_id integer [not null, ref: > watches.id]
+  complication_id integer [not null, ref: > complications.id]
+
+  indexes {
+    (watch_id, complication_id) [pk]
+  }
+}
+
+Table favorites {
+  id integer [pk, increment]
+  user_id integer [not null, ref: > users.id]
+  watch_id integer [not null, ref: > watches.id]
+  price_at_favorite_cents integer [not null, note: 'Price snapshot for price change notification']
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (user_id, watch_id) [unique, name: 'favorites_user_watch_uq']
+    user_id [name: 'idx_favorites_user_id']
+  }
+}
+
+// ========== IMAGES (wm-media-service) ==========
+
+Table watch_images {
+  id integer [pk, increment]
+  watch_id integer [not null, ref: > watches.id]
+  url text [not null]
+  thumbnail_url text
+  position smallint [not null, default: 0, note: 'Display order']
+  is_cover boolean [not null, default: false]
+  file_size integer [note: 'Bytes']
+  width smallint
+  height smallint
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+// ========== NEGOTIATIONS (wm-user-service) ==========
+
+Table negotiations {
+  id integer [pk, increment]
+  watch_id integer [not null, ref: > watches.id]
+  buyer_id integer [not null, ref: > users.id]
+  seller_id integer [not null, ref: > users.id]
+  status negotiation_status [not null, default: 'open']
+  initial_price_cents integer [not null, note: 'Watch price at negotiation opening']
+  proposed_price_cents integer [note: 'Counter-offer']
+  final_price_cents integer [note: 'Agreed price']
+  expires_at timestamptz [not null, note: 'Default: created_at + 30 days']
+  reminder_sent_at timestamptz [note: '7-day expiry reminder']
+  closed_at timestamptz
+  cancellation_reason text
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+  deleted_at timestamptz [note: 'Soft delete']
+
+  Note: 'CHECK: buyer_id != seller_id'
+
+  indexes {
+    buyer_id [name: 'idx_negotiations_buyer_id']
+    seller_id [name: 'idx_negotiations_seller_id']
+    watch_id [name: 'idx_negotiations_watch_id']
+    status [name: 'idx_negotiations_status']
+    expires_at [name: 'idx_negotiations_expires_at']
+  }
+}
+
+Table negotiation_messages {
+  id integer [pk, increment]
+  negotiation_id integer [not null, ref: > negotiations.id]
+  sender_id integer [not null, ref: > users.id]
+  type message_type [not null, default: 'text']
+  content text [not null]
+  image_url text [note: 'When type = image']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (negotiation_id, created_at) [name: 'idx_messages_negotiation_created']
+  }
+}
+
+Table message_read_receipts {
+  id integer [pk, increment]
+  message_id integer [not null, ref: > negotiation_messages.id]
+  user_id integer [not null, ref: > users.id]
+  read_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (message_id, user_id) [unique, name: 'read_receipts_message_user_uq']
+  }
+}
+
+// ========== REVIEWS (wm-user-service) ==========
+
+Table reviews {
+  id integer [pk, increment]
+  negotiation_id integer [unique, not null, ref: > negotiations.id]
+  reviewer_id integer [not null, ref: > users.id, note: 'Buyer']
+  reviewed_id integer [not null, ref: > users.id, note: 'Reseller']
+  title text [not null]
+  rating smallint [not null, note: 'CHECK: BETWEEN 1 AND 5']
+  comment text
+  is_editable boolean [not null, default: true]
+  editable_until timestamptz [not null, note: 'created_at + 30 days']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  Note: 'CHECK: reviewer_id != reviewed_id, rating BETWEEN 1 AND 5. Only for resellers, requires negotiation in agreement_reached status.'
+}
+
+// ========== SUBSCRIPTIONS (wm-subscription-service) ==========
+
+Table subscription_plans {
+  id integer [pk, increment]
+  name text [unique, not null, note: 'Silver, Gold, Platinum']
+  slug text [unique, not null]
+  price_monthly_cents integer [not null, note: 'Monthly price in euro cents']
+  price_annual_cents integer [not null, note: 'Annual price in euro cents']
+  max_watches integer [not null]
+  max_photos_per_watch smallint [not null]
+  has_monitoring boolean [not null, default: false]
+  has_advanced_stats boolean [not null, default: false]
+  has_priority_support boolean [not null, default: false]
+  stripe_price_id_monthly text [not null]
+  stripe_price_id_annual text [not null]
+  is_active boolean [not null, default: true]
+  display_order smallint [not null, default: 0]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+Table subscriptions {
+  id integer [pk, increment]
+  user_id integer [not null, ref: > users.id]
+  plan_id integer [not null, ref: > subscription_plans.id]
+  status subscription_status [not null, default: 'pending']
+  interval subscription_interval [not null]
+  stripe_subscription_id text [unique]
+  stripe_customer_id text [not null]
+  current_period_start timestamptz [not null]
+  current_period_end timestamptz [not null]
+  cancel_at_period_end boolean [not null, default: false]
+  cancelled_at timestamptz
+  grace_period_end timestamptz [note: '+7 days after past_due']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    user_id [name: 'idx_subscriptions_user_id']
+    status [name: 'idx_subscriptions_status']
+  }
+}
+
+Table stripe_webhook_events {
+  id integer [pk, increment]
+  stripe_event_id text [unique, not null, note: 'Stripe event ID for idempotency']
+  event_type text [not null, note: 'e.g. invoice.paid, customer.subscription.updated']
+  payload jsonb [not null]
+  processed boolean [not null, default: false]
+  processed_at timestamptz
+  error_message text
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (event_type, processed) [name: 'idx_stripe_events_type_processed']
+  }
+}
+
+// ========== ADV CAMPAIGNS (wm-subscription-service) ==========
+
+Table adv_campaigns {
+  id integer [pk, increment]
+  watch_id integer [not null, ref: > watches.id]
+  seller_id integer [not null, ref: > users.id]
+  package_id integer [not null, ref: > adv_packages.id]
+  status adv_status [not null, default: 'pending']
+  start_date timestamptz [not null]
+  end_date timestamptz [not null]
+  stripe_payment_id text
+  amount_cents integer [not null, note: 'Amount paid in euro cents']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (watch_id, status) [name: 'idx_adv_campaigns_watch_status']
+  }
+}
+
+// ========== NOTIFICATIONS (wm-notification-service) ==========
+
+Table notifications {
+  id integer [pk, increment]
+  user_id integer [not null, ref: > users.id]
+  category_id integer [not null, ref: > notification_categories.id]
+  title text [not null]
+  body text [not null]
+  link text [note: 'In-app deep link']
+  is_read boolean [not null, default: false]
+  read_at timestamptz
+  email_sent boolean [not null, default: false]
+  email_sent_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (user_id, created_at) [name: 'idx_notifications_user_created']
+  }
+}
+
+Table notification_preferences {
+  id integer [pk, increment]
+  user_id integer [not null, ref: > users.id]
+  category_id integer [not null, ref: > notification_categories.id]
+  in_app_enabled boolean [not null, default: true]
+  email_enabled boolean [not null, default: true]
+  quiet_hours_start time [note: 'e.g. 22:00']
+  quiet_hours_end time [note: 'e.g. 08:00']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (user_id, category_id) [unique, name: 'notification_prefs_user_category_uq']
+  }
+}
+
+Table monitoring_rules {
+  id integer [pk, increment]
+  user_id integer [not null, ref: > users.id]
+  brand_id integer [ref: > brands.id]
+  reference_pattern text [note: 'Reference pattern to monitor']
+  min_price_cents integer
+  max_price_cents integer
+  condition_id integer [ref: > watch_conditions.id]
+  is_active boolean [not null, default: true]
+  last_triggered_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (user_id, is_active) [name: 'idx_monitoring_rules_user_active']
+  }
+}
+
+// ========== AGENT CRM (wm-user-service) ==========
+
+Table agent_contacts {
+  id integer [pk, increment]
+  agent_id integer [not null, ref: > users.id]
+  first_name text [not null]
+  last_name text [not null]
+  company_name text
+  email text
+  phone text
+  status_id integer [not null, ref: > agent_contact_statuses.id]
+  notes text
+  user_id integer [ref: > users.id, note: 'Link after contact registers']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (agent_id, status_id) [name: 'idx_agent_contacts_agent_status']
+  }
+}
+
+Table agent_opportunities {
+  id integer [pk, increment]
+  agent_id integer [not null, ref: > users.id]
+  contact_id integer [not null, ref: > agent_contacts.id]
+  title text [not null]
+  description text
+  status_id integer [not null, ref: > agent_opportunity_statuses.id]
+  expected_plan text [note: 'Expected plan: Silver/Gold/Platinum']
+  expected_close_date date
+  closed_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+Table agent_appointments {
+  id integer [pk, increment]
+  agent_id integer [not null, ref: > users.id]
+  contact_id integer [ref: > agent_contacts.id]
+  title text [not null]
+  description text
+  status text [not null, default: 'scheduled', note: 'Values: scheduled, completed, cancelled']
+  scheduled_at timestamptz [not null]
+  duration_minutes smallint [not null, default: 30]
+  location text
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+}
+
+// ========== AGENT COMMISSIONS (wm-subscription-service) ==========
+
+Table agent_commissions {
+  id integer [pk, increment]
+  agent_id integer [not null, ref: > users.id]
+  user_id integer [not null, ref: > users.id, note: 'Dealer who subscribed']
+  subscription_id integer [not null, ref: > subscriptions.id]
+  type commission_type [not null]
+  amount_cents integer [not null, note: 'Commission amount in euro cents']
+  status commission_status [not null, default: 'pending']
+  paid_at timestamptz
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (agent_id, status) [name: 'idx_agent_commissions_agent_status']
+  }
+}
+
+// ============================================================
+// TABLE GROUPS (Prisma migration ownership)
+// ============================================================
+
+TableGroup auth_service {
+  users
+  invitations
+}
+
+TableGroup user_service {
+  user_profiles
+  negotiations
+  negotiation_messages
+  message_read_receipts
+  reviews
+  agent_contacts
+  agent_opportunities
+  agent_appointments
+}
+
+TableGroup subscription_service {
+  subscription_plans
+  subscriptions
+  stripe_webhook_events
+  adv_campaigns
+  agent_commissions
+}
+
+TableGroup media_service {
+  watch_images
+}
+
+TableGroup notification_service {
+  notifications
+  notification_preferences
+  notification_categories
+  monitoring_rules
+}
+
+TableGroup catalog {
+  brands
+  collections
+  complications
+  watches
+  watch_complications
+  watch_conditions
+  watch_movements
+  watch_genders
+  watch_box_document_options
+  adv_packages
+  agent_contact_statuses
+  agent_opportunity_statuses
+  favorites
+}
